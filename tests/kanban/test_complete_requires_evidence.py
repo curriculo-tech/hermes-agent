@@ -187,7 +187,7 @@ def test_superseded_by_override_completes(kanban_home):
 
 
 # ---------------------------------------------------------------------------
-# D: all children done + empty parent result -> legitimate empty close
+# D: all children done/archived + empty parent result -> legitimate empty close
 # ---------------------------------------------------------------------------
 
 
@@ -197,6 +197,21 @@ def test_all_children_done_empty_parent_completes(kanban_home):
         assert kb.complete_task(conn, parent)
         assert kb.get_task(conn, parent).status == "done"
         assert all(kb.get_task(conn, kid).status == "done" for kid in kids)
+
+
+def test_all_children_archived_empty_parent_completes(kanban_home):
+    """Archived is terminal like done: a linked child archived away — never
+    run, no result, no run summary — is not an offending child, so the
+    evidence-less parent closes normally. Raw status flip mirrors
+    ``_make_parent_with_running_child``: the gate only reads
+    status/result/run-summary, so no archive machinery is needed."""
+    with kbc.connect() as conn:
+        parent, child = _make_parent_with_todo_child(conn)
+        conn.execute("UPDATE tasks SET status = 'archived' WHERE id = ?", (child,))
+        conn.commit()
+        assert kb.complete_task(conn, parent, result="", summary="")
+        assert kb.get_task(conn, parent).status == "done"
+        assert kb.get_task(conn, child).status == "archived"
 
 
 # ---------------------------------------------------------------------------
