@@ -2561,21 +2561,18 @@ def _substantive_text(value: Optional[str]) -> str:
 def _open_empty_children(conn: sqlite3.Connection, task_id: str) -> list[tuple[str, str]]:
     """Linked children of ``task_id`` that are not terminal (``done`` /
     ``archived``) AND carry no evidence: empty (or whitespace-only) ``result``
-    and an empty (or whitespace-only) ``task_runs.summary`` on EVERY run — the
-    newest substantive run summary is picked, so evidence an older run left
-    behind (a later claim's NULL summary must not erase it) still counts.
-    Returns ``[(child_id, status), ...]``; pure read. Emptiness is re-judged
-    in Python — SQL ``TRIM`` misses tabs/newlines."""
+    and an empty (or whitespace-only) ``task_runs.summary`` on EVERY run — a
+    substantive summary on ANY run counts, so evidence an older run left
+    behind (a later claim's blank summary must not erase it) still counts.
+    Returns ``[(child_id, status), ...]``; pure read. Whitespace is judged in
+    Python with ``str.strip`` — SQL ``TRIM``'s character set (space, tab, LF,
+    CR) would pass e.g. a form feed as substantive, so the SQL neither
+    pre-filters summaries nor picks a single run's row."""
     rows = conn.execute(
         """
-        SELECT t.id   AS child_id,
+        SELECT t.id    AS child_id,
                t.status AS child_status,
-               t.result AS result_text,
-               (SELECT r.summary
-                  FROM task_runs r
-                 WHERE r.task_id = t.id
-                   AND TRIM(COALESCE(r.summary, ''), ' ' || char(9) || char(10) || char(13)) <> ''
-                 ORDER BY r.id DESC LIMIT 1) AS summary_text
+               t.result AS result_text
           FROM task_links l
           JOIN tasks t ON t.id = l.child_id
          WHERE l.parent_id = ?
@@ -2583,12 +2580,24 @@ def _open_empty_children(conn: sqlite3.Connection, task_id: str) -> list[tuple[s
         """,
         (task_id,),
     ).fetchall()
+    summaries: dict[str, list[str]] = {}
+    for run in conn.execute(
+        """
+        SELECT r.task_id AS child_id,
+               r.summary AS summary_text
+          FROM task_runs r
+          JOIN task_links l ON l.child_id = r.task_id
+         WHERE l.parent_id = ?
+        """,
+        (task_id,),
+    ):
+        summaries.setdefault(run["child_id"], []).append(run["summary_text"])
     return [
         (row["child_id"], row["child_status"])
         for row in rows
         if row["child_status"] not in ("done", "archived")
         and not _substantive_text(row["result_text"])
-        and not _substantive_text(row["summary_text"])
+        and not any(_substantive_text(s) for s in summaries.get(row["child_id"], ()))
     ]
 
 

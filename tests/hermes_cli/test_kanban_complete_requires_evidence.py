@@ -350,6 +350,42 @@ def test_child_with_evidence_in_older_run_does_not_block(kanban_home):
         assert kb.get_task(conn, child).status == "ready"
 
 
+def test_child_with_form_feed_newest_run_summary_does_not_block(kanban_home):
+    """Regression (form feed): the child's OLDER run ended with a genuinely
+    substantive summary while the NEWER run's summary is ``"\\x0c"`` —
+    whitespace to Python's ``str.strip`` but not to the old SQL ``TRIM``
+    prefilter (space/tab/LF/CR only), which selected that newest row, judged
+    it empty in Python, and never saw the older run's real evidence — the
+    gate wrongly refused. A substantive summary on ANY run counts, so the
+    empty-handed parent must complete."""
+    with kbc.connect() as conn:
+        parent = kb.create_task(conn, title="parent task")
+        child = kb.create_task(conn, title="child task", parents=[parent])
+        conn.execute("UPDATE tasks SET status = 'ready' WHERE id = ?", (child,))
+        started = int(time.time())
+        # Run #1: ends with a substantive summary (evidence).
+        conn.execute(
+            "INSERT INTO task_runs "
+            "(task_id, status, outcome, summary, started_at, ended_at) "
+            "VALUES (?, 'done', 'completed', ?, ?, ?)",
+            (child, "child handed off evidence via run summary",
+             started, started + 60),
+        )
+        # Run #2: newer id, summary "\x0c" (form feed) — Python whitespace,
+        # but NOT in the old SQL TRIM character set.
+        conn.execute(
+            "INSERT INTO task_runs "
+            "(task_id, status, outcome, summary, started_at, ended_at) "
+            "VALUES (?, 'done', 'completed', ?, ?, ?)",
+            (child, "\x0c", started + 120, started + 180),
+        )
+        conn.commit()
+        # Must COMPLETE (a raise here is the newest-row-pick defect).
+        assert kb.complete_task(conn, parent)
+        assert kb.get_task(conn, parent).status == "done"
+        assert kb.get_task(conn, child).status == "ready"
+
+
 # ---------------------------------------------------------------------------
 # H: whitespace-only evidence is NOT evidence (SQL TRIM strips spaces only)
 # ---------------------------------------------------------------------------
