@@ -611,8 +611,9 @@ def _handle_complete(args: dict, **kw) -> str:
         except kb.OpenChildrenError as open_err:
             # Open-children gate: the pre-gate runs before any write txn and
             # a second re-check runs under the write lock, so a rejection
-            # mutates nothing. str(open_err) names every child (id + status)
-            # and already carries the in-flight line plus both override hints
+            # leaves the task in-flight (status unchanged). str(open_err)
+            # names every child (id + status) and already carries the
+            # in-flight line plus both override hints
             # (metadata.allow_open_children / metadata.superseded_by).
             return tool_error(f"kanban_complete blocked: {open_err}")
         task = kb.get_task(conn, tid)

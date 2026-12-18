@@ -263,7 +263,7 @@ def test_cli_complete_open_child_nonzero_then_override_zero(kanban_home):
     assert refused.returncode != 0
     assert child in refused.stderr
     assert "(todo)" in refused.stderr
-    assert "no state change" in refused.stderr
+    assert "status unchanged" in refused.stderr
 
     overridden = _run_hermes(
         kanban_home, "kanban", "complete", parent,

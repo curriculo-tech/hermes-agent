@@ -885,8 +885,9 @@ def _cmd_complete(args: argparse.Namespace) -> int:
                                         expected_run_id=_worker_run_id_for(tid))
             except kb.OpenChildrenError as open_err:
                 # The pre-gate runs before any write txn and a second re-check
-                # runs under the write lock, so a rejection mutates nothing:
-                # surface the offending child ids + statuses and stay non-zero.
+                # runs under the write lock, so a rejection leaves the task
+                # in-flight (status unchanged): surface the offending child
+                # ids + statuses and stay non-zero.
                 fail_msg[tid] = str(open_err)
                 return False
 

@@ -2533,7 +2533,9 @@ class OpenChildrenError(ValueError):
     """``complete_task`` refused: the task completed with no evidence while
     linked children that never produced any (no result, no run summary) are
     still open. A ``ValueError`` so tool error handlers treat it as
-    recoverable; nothing was mutated (``.children`` = [(id, status), ...])."""
+    recoverable; the task status is unchanged (``.children`` = [(id, status),
+    ...]); a PR-contract binding prepared earlier in the call may persist in
+    the narrow mid-call child-link race."""
 
     def __init__(self, children: list[tuple[str, str]], completing_task_id: str):
         self.children = list(children)
@@ -2542,7 +2544,7 @@ class OpenChildrenError(ValueError):
         super().__init__(
             f"completion blocked: {completing_task_id} has {len(self.children)} "
             f"open child task(s) with no evidence: {listing}. "
-            f"Your task is still in-flight (no state change). "
+            f"Your task is still in-flight (status unchanged). "
             f"Finish/start those children first, or pass "
             f'metadata.allow_open_children="<reason>" to close anyway, or '
             f"metadata.superseded_by when this parent is superseded."
@@ -2656,7 +2658,8 @@ def complete_task(
         return False
     # Open-children gate (t_ca1c4a33): completing a parent with NO evidence
     # while linked children never started (no result, no run summary, not
-    # done/archived) is refused BEFORE any write txn — nothing is mutated.
+    # done/archived) is refused BEFORE any write txn — task status is not
+    # mutated.
     # Non-empty evidence never gates; children with evidence never gate;
     # metadata.superseded_by / metadata.allow_open_children="<reason>" pass.
     # Scoped to _COMPLETABLE_STATUSES: a terminal id falls through to the
