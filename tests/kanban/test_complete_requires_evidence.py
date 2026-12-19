@@ -407,3 +407,68 @@ def test_whitespace_only_child_evidence_still_blocks(conn):
     with pytest.raises(kb.OpenChildrenWithoutEvidenceError):
         kb.complete_task(conn, parent)
     assert kb.get_task(conn, parent).status == "running"
+
+
+def test_child_linked_after_pre_gate_refused_inside_txn(conn, monkeypatch):
+    """Race the in-txn re-gate closes: a child linked AFTER the pre-gate read
+    (so the pre-gate passed) but before the write txn must still be refused —
+    inside the txn, before any write, leaving the parent untouched. Without
+    the re-check this completion would succeed (parent flips to done)."""
+    parent = _claimed_parent_with_stored_evidence(conn)
+    real_gate = kb._gate_open_children_without_evidence
+    linked: list[str] = []
+
+    def racing_gate(c, task_id, **kwargs):
+        out = real_gate(c, task_id, **kwargs)
+        if not linked:
+            # Mid-flight link AFTER the pre-gate read returned clean: this is
+            # the row the pre-gate never saw.
+            linked.append(kb.create_task(
+                c, title="mid-flight child", assignee="coder", parents=[parent],
+            ))
+        return out
+
+    monkeypatch.setattr(kb, "_gate_open_children_without_evidence", racing_gate)
+    with pytest.raises(kb.OpenChildrenWithoutEvidenceError):
+        kb.complete_task(conn, parent)
+    assert kb.get_task(conn, parent).status == "running"
+    kinds = _event_kinds(conn, parent)
+    # The in-txn refusal is the exception itself — the pre-gate passed so it
+    # wrote no event, and the in-txn call is audit=False (its txn aborts on
+    # the raise; nothing was written).
+    assert kinds.count("completion_blocked_open_children") == 0
+    assert "completed" not in kinds
+    # The mid-flight child survived the aborted completion untouched.
+    assert kb.get_task(conn, linked[0]).status == "todo"
+
+
+def test_txn_recheck_refusal_writes_no_second_blocked_event(conn, monkeypatch):
+    """When the in-txn re-check re-refuses a completion the pre-gate already
+    refused (here the wrapper swallows the pre-gate's raise to simulate the
+    caller getting past that window), it must not append a second
+    ``completion_blocked_open_children`` event: exactly one audit record —
+    the pre-gate's — and the in-txn raise (``audit=False``) is the
+    enforcement."""
+    parent = _claimed_parent_with_stored_evidence(conn)
+    kb.create_task(conn, title="child", assignee="coder", parents=[parent])
+    real_gate = kb._gate_open_children_without_evidence
+    swallowed: list[bool] = []
+
+    def gate_that_lets_the_precheck_pass(c, task_id, **kwargs):
+        if not swallowed:
+            swallowed.append(True)
+            try:
+                return real_gate(c, task_id, **kwargs)
+            except kb.OpenChildrenWithoutEvidenceError:
+                # Pre-gate refused and audited; swallow only the raise so the
+                # call reaches the txn where the re-check must re-refuse.
+                return None
+        return real_gate(c, task_id, **kwargs)
+
+    monkeypatch.setattr(kb, "_gate_open_children_without_evidence", gate_that_lets_the_precheck_pass)
+    with pytest.raises(kb.OpenChildrenWithoutEvidenceError):
+        kb.complete_task(conn, parent)
+    assert kb.get_task(conn, parent).status == "running"
+    kinds = _event_kinds(conn, parent)
+    assert kinds.count("completion_blocked_open_children") == 1
+    assert "completed" not in kinds

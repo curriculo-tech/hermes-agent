@@ -661,6 +661,47 @@ def test_patch_done_or_review_refused_by_open_parent_names_it(client):
         assert f"{parent_id} (ready)" in detail, detail
         assert "unsatisfied parent" in detail, detail
 
+def test_dashboard_done_gate_returns_409_then_override_completes(client):
+    """The open-children evidence gate must surface at the API boundary as an
+    actionable 409 naming the open child — not a 400 validation error — and
+    an explicit ``allow_open_children`` reason closes the parent anyway."""
+    parent = client.post("/api/plugins/kanban/tasks", json={"title": "parent"}).json()["task"]
+    child = client.post(
+        "/api/plugins/kanban/tasks",
+        json={"title": "child", "parents": [parent["id"]]},
+    ).json()["task"]
+    assert child["status"] == "todo"
+    # Stored evidence on the parent keeps the sibling empty-evidence gate
+    # quiet so only the open-children gate answers (same isolation as the
+    # unit tests' stored-evidence helper).
+    with kbc.connect() as conn:
+        conn.execute(
+            "UPDATE tasks SET result = ? WHERE id = ?",
+            ("prior outcome recorded", parent["id"]),
+        )
+        conn.commit()
+
+    refused = client.patch(
+        f"/api/plugins/kanban/tasks/{parent['id']}",
+        json={"status": "done"},
+    )
+    assert refused.status_code == 409, refused.text
+    detail = refused.json()["detail"]
+    assert child["id"] in detail, detail
+    assert "(todo)" in detail, detail
+    with kbc.connect() as conn:
+        assert kb.get_task(conn, parent["id"]).status == "ready"
+
+    overridden = client.patch(
+        f"/api/plugins/kanban/tasks/{parent['id']}",
+        json={
+            "status": "done",
+            "metadata": {"allow_open_children": "operator waived; follow-up card tracks them"},
+        },
+    )
+    assert overridden.status_code == 200, overridden.text
+    assert overridden.json()["task"]["status"] == "done"
+
 def test_bulk_done_refused_by_open_parent_names_it(client):
     parent_id, child_id = _gated_child(client)
     r = client.post("/api/plugins/kanban/tasks/bulk", json={"ids": [child_id], "status": "done"})

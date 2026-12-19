@@ -2682,7 +2682,9 @@ def complete_task(
     child is neither ``done``/``archived`` nor carrying evidence
     (:class:`OpenChildrenWithoutEvidenceError`); a substantive result or
     summary always completes, and ``metadata['superseded_by']`` /
-    ``metadata['allow_open_children']`` are explicit carve-outs.
+    ``metadata['allow_open_children']`` are explicit carve-outs. The
+    open-children gate is re-checked inside the write txn so a child linked
+    between the pre-gate read and the txn cannot slip through.
     """
     now = int(time.time())
     # Cheap pre-check; re-checked inside the txn to close the parent-reopen race.
@@ -2711,6 +2713,19 @@ def complete_task(
         # reopened while this task waited.
         if not _parents_satisfied(conn, task_id):
             return False
+        # Re-gate under the write lock: a child linked between the pre-gate
+        # read and this txn must not slip through (the same race the parents
+        # re-check above closes). audit=False — this call is already inside
+        # the write txn and the refusal aborts it before any write
+        # (record_acceptance/CAS below), so an event appended here would
+        # roll back with the txn (and the nested write_txn would raise); the
+        # raise is the signal, the pre-gate event (if the pre-gate refused)
+        # is the audit record. Terminal statuses return inside the gate, so
+        # this stays a no-op for non-actionable cards.
+        _gate_open_children_without_evidence(
+            conn, task_id, metadata=metadata, result=result, summary=summary,
+            audit=False,
+        )
         if acceptance is not None and not record_acceptance(conn, task_id, acceptance):
             return False
         trow = conn.execute(
@@ -2847,6 +2862,7 @@ def _gate_open_children_without_evidence(
     metadata: Optional[dict],
     result: Optional[str],
     summary: Optional[str],
+    audit: bool = True,
 ) -> None:
     """Refuse an evidence-less completion of a parent while a child is
     neither terminal (``done``/``archived``) nor carrying evidence —
@@ -2876,6 +2892,13 @@ def _gate_open_children_without_evidence(
     ``allow_open_children`` (operator override, value is the reason)
     passes. Otherwise the refusal is auditable then raised, naming every
     open evidence-less child so nothing dead-locks silently.
+
+    ``audit=False`` is for :func:`complete_task`'s in-txn re-check: the
+    caller is already inside the write txn and the refusal aborts it, so an
+    event written there would roll back anyway (and the nested
+    ``write_txn`` would raise instead) — the raise is the whole signal and
+    the pre-gate event, if the pre-gate already refused, is the audit
+    record.
     """
     row = conn.execute(
         "SELECT status FROM tasks WHERE id = ?",
@@ -2919,16 +2942,17 @@ def _gate_open_children_without_evidence(
         return
     if _override("allow_open_children") is not None:
         return
-    with write_txn(conn):
-        _append_event(
-            conn, task_id, "completion_blocked_open_children",
-            {
-                "children": [
-                    {"id": child_id, "status": status} for child_id, status in open_empty
-                ],
-                "reason": "open_children_without_evidence",
-            },
-        )
+    if audit:
+        with write_txn(conn):
+            _append_event(
+                conn, task_id, "completion_blocked_open_children",
+                {
+                    "children": [
+                        {"id": child_id, "status": status} for child_id, status in open_empty
+                    ],
+                    "reason": "open_children_without_evidence",
+                },
+            )
     raise OpenChildrenWithoutEvidenceError(task_id, open_empty)
 
 
